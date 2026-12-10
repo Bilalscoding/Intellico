@@ -30,10 +30,11 @@ class PaperAnalyzer:
             adapter_path: Path to fine-tuned adapter
         """
         # Initialize components
-        self.config = Config()
-        self.embedder = Embedder()
+        config = Config()
+        self.embedder = Embedder(config.EMBEDDING_MODEL)
         self.vector_store = VectorStore(mongo_uri)
-        self.chunker = TextChunker(chunk_size=512, chunk_overlap=50)
+        self.chunker = TextChunker(chunk_size=config.CHUNK_SIZE, chunk_overlap=config.CHUNK_OVERLAP)
+        self.top_k = config.TOP_K_CHUNKS
         self.rag_chain = RAGChain(self.embedder, self.vector_store)
         # Check if adapter_path is a HuggingFace repo
         use_hf_repo = os.getenv('USE_HUGGINGFACE_REPO', 'false').lower() == 'true'
@@ -48,7 +49,7 @@ class PaperAnalyzer:
         
         # Flowchart components
         keyword_extractor = KeywordRelationshipExtractor(self.model_router)
-        self.flowchart_generator = FlowchartGenerator(keyword_extractor, renderer_type="mermaid")
+        self.flowchart_generator = FlowchartGenerator(keyword_extractor, renderer_type=config.FLOWCHART_RENDERER)
     
     def index_paper(self, paper_data: Dict):
         """
@@ -93,23 +94,7 @@ class PaperAnalyzer:
             Dictionary with answer and context
         """
         # Retrieve relevant context
-        retrieval_query = question
-        if "method" in question.lower():
-            retrieval_query = (
-                f"{question}\n"
-                "methodology methods study design approach framework model case studies population"
-            )
-        rag_result = self.rag_chain.query(
-            retrieval_query,
-            paper_id=paper_id,
-            top_k=self.config.TOP_K_CHUNKS
-        )
-        if self.config.RAG_DEBUG:
-            print(f"RAG_DEBUG: retrieved {rag_result['num_chunks']} chunks for paper_id={paper_id}")
-            for index, chunk in enumerate(rag_result.get('chunks', []), 1):
-                section = chunk.get('section', '')
-                preview = " ".join(chunk.get('text', '').split())[:240]
-                print(f"RAG_DEBUG: chunk {index} section={section!r} preview={preview!r}")
+        rag_result = self.rag_chain.query(question, paper_id=paper_id, top_k=self.top_k)
         
         # Generate answer using model
         answer = self.model_router.answer_question(question, rag_result['context'])

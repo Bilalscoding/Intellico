@@ -142,7 +142,6 @@ class MermaidRenderer:
             raise ValueError("Empty Mermaid code provided")
         
         # Log the mermaid code for debugging
-        print(f"Generated Mermaid code:\n{mermaid_code}\n")
         
         if self.use_api:
             # Use mermaid.ink API (free, no authentication)
@@ -154,7 +153,7 @@ class MermaidRenderer:
             else:
                 url = f"{self.api_url_img}{encoded}.{format}"
             
-            print(f"Requesting from: {url[:100]}...")  # Log first 100 chars of URL
+            print('Requesting Mermaid render')
             
             response = requests.get(url, timeout=30)
             
@@ -164,7 +163,6 @@ class MermaidRenderer:
                 if format.lower() == "svg" and 'image' in content_type.lower() and 'svg' not in content_type.lower():
                     # Got an image but expected SVG - likely an error image
                     print(f"Warning: Got image ({content_type}) instead of SVG. Mermaid code may have syntax errors.")
-                    print(f"Mermaid code was:\n{mermaid_code}")
                     raise ValueError(f"Mermaid syntax error - API returned error image. Check the generated Mermaid code.")
                 
                 return response.content
@@ -173,7 +171,6 @@ class MermaidRenderer:
                 if response.text:
                     error_msg += f" - {response.text[:200]}"
                 print(f"Error: {error_msg}")
-                print(f"Mermaid code was:\n{mermaid_code}")
                 raise Exception(error_msg)
         else:
             # Local rendering would require mermaid-cli or similar

@@ -1,4 +1,6 @@
 import os
+import signal
+import sys
 # Set PyTorch CUDA memory allocator config BEFORE importing torch
 # This must be done before any PyTorch imports
 os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True')
@@ -16,13 +18,15 @@ else:
     # Also try loading from backend directory
     load_dotenv(Path(__file__).parent.parent / '.env')
 
+from .controllers import register_routes
+
 app = Flask(__name__)
-CORS(app)
+app.config['MAX_CONTENT_LENGTH'] = 32 * 1024 * 1024
+CORS(app, origins=os.getenv("CORS_ORIGINS", "http://localhost:2600,http://127.0.0.1:2600").split(","))
 
 # Load config from environment variables (now includes .env file)
 app.config.from_prefixed_env()
 
-from .controllers import register_routes
 register_routes(app)
 
 @app.route("/health")
@@ -33,35 +37,21 @@ def health():
     config = Config()
     
     # Check if model is loaded
-    local_loaded = False
+    model_loaded = False
     try:
         if hasattr(paper_analyzer, 'model_router') and paper_analyzer.model_router:
-            local_loaded = bool(getattr(paper_analyzer.model_router, 'local_loaded', False))
-    except Exception:
+            model_loaded = paper_analyzer.model_router.model.model is not None
+    except:
         pass
-
-    mongodb_status = "unavailable"
-    try:
-        from pymongo import MongoClient
-        client = MongoClient(config.MONGO_URI, serverSelectionTimeoutMS=1000)
-        client.admin.command("ping")
-        mongodb_status = "ok"
-        client.close()
-    except Exception:
-        mongodb_status = "unavailable"
     
     health_status = {
         "status": "ok",
         "server": "running",
-        "mongodb": {
-            "status": mongodb_status
-        },
         "model": {
-            "backend": config.MODEL_BACKEND,
-            "local_loaded": local_loaded,
-            "remote_url_configured": bool(config.MODEL_API_URL),
-            "api_format": config.MODEL_API_FORMAT,
-            "timeout_seconds": config.MODEL_TIMEOUT_SECONDS
+            "base_model": config.BASE_MODEL_NAME,
+            "adapter_configured": bool(config.ADAPTER_PATH),
+            "use_hf_repo": config.USE_HUGGINGFACE_REPO,
+            "loaded": model_loaded
         }
     }
     
@@ -81,22 +71,18 @@ if __name__ == "__main__":
     print("Intellico Backend Server")
     print("=" * 60)
     print(f"\nModel Configuration:")
-    print(f"  Backend: {config.MODEL_BACKEND}")
     print(f"  Base Model: {config.BASE_MODEL_NAME}")
     if config.ADAPTER_PATH:
         print(f"  Adapter: {config.ADAPTER_PATH}")
         print(f"  HuggingFace Repo: {config.USE_HUGGINGFACE_REPO}")
     else:
         print(f"  Adapter: None (using base model)")
-    if config.MODEL_BACKEND == "remote":
-        print(f"  Remote API Format: {config.MODEL_API_FORMAT}")
-        print(f"  Remote URL Configured: {bool(config.MODEL_API_URL)}")
     print(f"\nServer Configuration:")
     print(f"  Host: {host}")
     print(f"  Port: {port}")
     print(f"  Debug Mode: {debug}")
     print(f"\nMongoDB:")
-    print(f"  URI Configured: {bool(config.MONGO_URI)}")
+    print("  Database configured through MONGO_URI")
     print(f"\n" + "=" * 60)
     print(f"Starting server on http://{host}:{port}")
     print("=" * 60)
@@ -107,5 +93,60 @@ if __name__ == "__main__":
     print(f"  Summarize: http://{host}:{port}/api/summarize/<paper_id>")
     print(f"  Flowchart: http://{host}:{port}/api/flowchart/<paper_id>")
     print("\nPress CTRL+C to stop the server\n")
-    
-    app.run(host=host, port=port, debug=debug)
+
+    # Global flag to indicate shutdown
+    shutdown_flag = False
+
+    def cleanup_and_exit(signum=None, frame=None):
+        """Gracefully cleanup resources before exiting"""
+        global shutdown_flag
+        if shutdown_flag:
+            # Already shutting down, force exit
+            os._exit(0)
+
+        shutdown_flag = True
+        print("\n\nShutting down gracefully...")
+
+        try:
+            # Cleanup model and GPU memory
+            if 'paper_analyzer' in sys.modules:
+                from .controllers import paper_analyzer
+                if hasattr(paper_analyzer, 'model_router') and paper_analyzer.model_router:
+                    print("  - Unloading model...")
+                    # Clean up model
+                    if hasattr(paper_analyzer.model_router, 'model'):
+                        del paper_analyzer.model_router.model
+                    paper_analyzer.model_router.model = None
+                # Clean up any remaining references
+                if hasattr(paper_analyzer, 'model_router'):
+                    paper_analyzer.model_router = None
+
+            # Cleanup PyTorch CUDA memory
+            if 'torch' in sys.modules:
+                import torch
+                if torch.cuda.is_available():
+                    print("  - Clearing GPU cache...")
+                    torch.cuda.empty_cache()
+
+            # Force garbage collection
+            import gc
+            gc.collect()
+            print("  - Cleanup complete")
+
+        except Exception as e:
+            print(f"  - Cleanup error: {e}")
+
+        print("Goodbye!\n")
+        os._exit(0)
+
+    # Register signal handlers for graceful shutdown
+    signal.signal(signal.SIGINT, cleanup_and_exit)   # Ctrl+C
+    signal.signal(signal.SIGTERM, cleanup_and_exit) # terminate command
+
+    try:
+        app.run(host=host, port=port, debug=debug, use_reloader=False)
+    except KeyboardInterrupt:
+        cleanup_and_exit()
+    except Exception as e:
+        print(f"\nUnexpected error: {e}")
+        cleanup_and_exit()

@@ -1,180 +1,109 @@
-"""
-Integration tests for Flask API with fine-tuned model
-"""
-import os
-import sys
+"""Live integration check. Run as a script against an isolated Intellico instance."""
+
+import argparse
+import base64
 import json
-import requests
 from pathlib import Path
+import time
 
-# Add parent directory to path
-sys.path.insert(0, str(Path(__file__).parent.parent))
+import requests
 
-def test_api_health(base_url: str = "http://localhost:2750"):
-    """Test API health endpoint"""
-    print("\n" + "=" * 60)
-    print("Testing API Health")
-    print("=" * 60)
-    
-    try:
-        response = requests.get(f"{base_url}/health", timeout=5)
-        if response.status_code == 200:
-            print("✓ API is healthy")
-            return True
-        else:
-            print(f"✗ API returned status {response.status_code}")
-            return False
-    except Exception as e:
-        print(f"✗ Error connecting to API: {e}")
-        return False
 
-def test_upload_endpoint(base_url: str = "http://localhost:2750", pdf_path: str = None):
-    """Test paper upload endpoint"""
-    print("\n" + "=" * 60)
-    print("Testing Upload Endpoint")
-    print("=" * 60)
-    
-    if not pdf_path or not os.path.exists(pdf_path):
-        print("✗ PDF file not found, skipping upload test")
-        return False
-    
-    try:
-        with open(pdf_path, 'rb') as f:
-            files = {'file': f}
-            response = requests.post(f"{base_url}/api/upload", files=files, timeout=60)
-        
-        if response.status_code == 200:
-            data = response.json()
-            print(f"✓ Upload successful")
-            print(f"  Paper ID: {data.get('paper_id')}")
-            paper_id = data.get('paper_id')
-            return paper_id
-        else:
-            print(f"✗ Upload failed: {response.status_code}")
-            print(f"  Response: {response.text}")
-            return None
-    except Exception as e:
-        print(f"✗ Error: {e}")
-        return None
+def read_analysis(response):
+    response.raise_for_status()
+    content_type = response.headers.get("content-type", "")
+    if "text/event-stream" not in content_type:
+        return response.json() if "application/json" in content_type else response.content
 
-def test_qa_endpoint(base_url: str, paper_id: str):
-    """Test question answering endpoint"""
-    print("\n" + "=" * 60)
-    print("Testing QA Endpoint")
-    print("=" * 60)
-    
-    question = "What is the main topic of this paper?"
-    
-    try:
-        response = requests.post(
-            f"{base_url}/api/qa/{paper_id}",
-            json={"question": question},
-            timeout=30
+    for line in response.iter_lines(chunk_size=1):
+        if not line.startswith(b"data:"):
+            continue
+        event = json.loads(line[5:])
+        if event["type"] == "error":
+            raise RuntimeError(event["error"])
+        if event["type"] == "complete":
+            return event["data"]
+        if event["type"] == "progress":
+            print(event["stage"], event["progress"], flush=True)
+    raise RuntimeError("Analysis stream closed before completion.")
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def check(session, base_url, pdf, timeout):
+    health = session.get(f"{base_url}/health", timeout=10)
+    health.raise_for_status()
+    require(health.json()["model"]["loaded"], "Model did not initialize.")
+    print("PASS health and model initialization", flush=True)
+    if not pdf:
+        return
+
+    with pdf.open("rb") as upload:
+        response = session.post(
+            f"{base_url}/api/upload",
+            files={"file": (pdf.name, upload, "application/pdf")},
+            timeout=60,
         )
-        
-        if response.status_code == 200:
-            data = response.json()
-            print(f"✓ QA successful")
-            print(f"  Question: {question}")
-            print(f"  Answer: {data.get('answer', '')[:200]}...")
-            return True
-        else:
-            print(f"✗ QA failed: {response.status_code}")
-            print(f"  Response: {response.text}")
-            return False
-    except Exception as e:
-        print(f"✗ Error: {e}")
-        return False
+    require(response.status_code == 202, f"Upload returned {response.status_code}: {response.text}")
+    paper_id = response.json()["paper_id"]
+    print("PASS PDF accepted", flush=True)
 
-def test_flowchart_endpoint(base_url: str, paper_id: str):
-    """Test flowchart generation endpoint"""
-    print("\n" + "=" * 60)
-    print("Testing Flowchart Endpoint")
-    print("=" * 60)
-    
-    try:
-        response = requests.get(
-            f"{base_url}/api/flowchart/{paper_id}",
-            timeout=60
-        )
-        
-        if response.status_code == 200:
-            content_type = response.headers.get('content-type', '')
-            if 'svg' in content_type or 'image' in content_type:
-                print(f"✓ Flowchart generated successfully")
-                print(f"  Content-Type: {content_type}")
-                print(f"  Size: {len(response.content)} bytes")
-                return True
-            else:
-                print(f"✗ Unexpected content type: {content_type}")
-                return False
-        else:
-            print(f"✗ Flowchart generation failed: {response.status_code}")
-            print(f"  Response: {response.text[:200]}")
-            return False
-    except Exception as e:
-        print(f"✗ Error: {e}")
-        return False
+    deadline = time.monotonic() + timeout
+    while True:
+        status = session.get(f"{base_url}/api/status/{paper_id}", timeout=15)
+        status.raise_for_status()
+        if status.json()["status"] == "ready":
+            break
+        require(time.monotonic() < deadline, "Indexing timed out.")
+        time.sleep(2)
+    details = session.get(f"{base_url}/api/paper/{paper_id}", timeout=15)
+    details.raise_for_status()
+    require(details.json()["metadata_extracted"], "Metadata extraction did not finish.")
+    print("PASS indexing and metadata persistence", flush=True)
 
-def test_summarize_endpoint(base_url: str, paper_id: str):
-    """Test summarization endpoint"""
-    print("\n" + "=" * 60)
-    print("Testing Summarize Endpoint")
-    print("=" * 60)
-    
-    try:
-        response = requests.get(
-            f"{base_url}/api/summarize/{paper_id}",
-            timeout=30
-        )
-        
-        if response.status_code == 200:
-            data = response.json()
-            print(f"✓ Summarization successful")
-            print(f"  Summary: {data.get('summary', '')[:200]}...")
-            return True
-        else:
-            print(f"✗ Summarization failed: {response.status_code}")
-            print(f"  Response: {response.text}")
-            return False
-    except Exception as e:
-        print(f"✗ Error: {e}")
-        return False
+    question = {"question": "What are the main dental findings of this study?"}
+    qa_url = f"{base_url}/api/qa/{paper_id}"
+    answer = session.post(qa_url, json=question, timeout=timeout)
+    answer.raise_for_status()
+    require(answer.json().get("num_chunks_used", 0) > 0 and answer.json().get("answer"), "No grounded answer.")
+    cached_answer = session.post(qa_url, json=question, timeout=15)
+    cached_answer.raise_for_status()
+    require(cached_answer.json().get("cache_hit"), "Second question did not hit the cache.")
+    print("PASS retrieved answer and cached repeat", flush=True)
+
+    summary_url = f"{base_url}/api/summarize/{paper_id}"
+    with session.get(summary_url, stream=True, timeout=timeout) as response:
+        require("text/event-stream" in response.headers.get("content-type", ""), "Expected summary stream.")
+        summary = read_analysis(response)
+    require(summary.get("summary") and "section_summaries" in summary, "Incomplete summary.")
+    cached_summary = session.get(summary_url, timeout=15)
+    cached_summary.raise_for_status()
+    require(cached_summary.json()["metadata"]["cache_hit"], "Expected cached summary.")
+    print("PASS streamed and cached summary", flush=True)
+
+    chart_url = f"{base_url}/api/flowchart/{paper_id}"
+    with session.get(chart_url, stream=True, timeout=timeout) as response:
+        require("text/event-stream" in response.headers.get("content-type", ""), "Expected flowchart stream.")
+        chart = read_analysis(response)
+    svg = base64.b64decode(chart["svg"], validate=True)
+    cached_chart = session.get(chart_url, timeout=15)
+    cached_chart.raise_for_status()
+    require(b"<svg" in svg and svg == cached_chart.content, "SVG missing or cached bytes differ.")
+    print("PASS streamed and cached SVG", flush=True)
+
 
 def main():
-    """Main test function"""
-    import argparse
-    
-    parser = argparse.ArgumentParser(description="Test API integration")
-    parser.add_argument("--base-url", type=str, default="http://localhost:2750", help="Base URL of API")
-    parser.add_argument("--pdf", type=str, default=None, help="Path to test PDF file")
-    
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base-url", default="http://127.0.0.1:2750")
+    parser.add_argument("--pdf", type=Path)
+    parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
-    
-    print("=" * 60)
-    print("API Integration Testing")
-    print("=" * 60)
-    
-    # Test health
-    if not test_api_health(args.base_url):
-        print("\n✗ API is not available. Make sure the Flask server is running.")
-        sys.exit(1)
-    
-    # Test upload if PDF provided
-    paper_id = None
-    if args.pdf:
-        paper_id = test_upload_endpoint(args.base_url, args.pdf)
-    
-    if paper_id:
-        # Test other endpoints
-        test_qa_endpoint(args.base_url, paper_id)
-        test_flowchart_endpoint(args.base_url, paper_id)
-        test_summarize_endpoint(args.base_url, paper_id)
-    
-    print("\n" + "=" * 60)
-    print("API Integration Tests Complete")
-    print("=" * 60)
+    with requests.Session() as session:
+        check(session, args.base_url.rstrip("/"), args.pdf, args.timeout)
+
 
 if __name__ == "__main__":
     main()
-

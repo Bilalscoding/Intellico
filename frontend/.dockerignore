@@ -5,3 +5,7 @@ my-app/dist
 Dockerfile
 .dockerignore
 docker-compose.yml
+
+intellico/node_modules
+intellico/.next
+intellico/.env*

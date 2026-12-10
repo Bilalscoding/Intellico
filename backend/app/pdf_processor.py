@@ -149,7 +149,7 @@ class PDFProcessor:
                 f"Cannot write to storage directory: {self.storage_path}\n"
                 f"Error: {e}\n"
                 f"Please ensure the directory exists and has write permissions.\n"
-                f"Run: chmod 755 {self.storage_path} or chmod 777 {self.storage_path}"
+                "Grant write access to the backend service account."
             ) from e
         
         # Extract text

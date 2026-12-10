@@ -2,61 +2,39 @@ services:
   frontend:
     build:
       context: ./frontend
-    container_name: intellico_frontend
-    restart: unless-stopped
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:2750}
     ports:
-      - "2600:80"            # Exposes nginx at host:2600
+      - "127.0.0.1:2600:3000"
     depends_on:
       - backend
-    environment:
-      - VITE_API_URL=http://backend:5000/api
-    networks:
-      - intellico_net
-    # volumes:
-    #   - ./frontend:/usr/share/nginx/html:ro   # optional for local dev (if you want to override build)
-
   backend:
     build:
       context: ./backend
-    container_name: intellico_backend
-    restart: unless-stopped
     ports:
-      - "2750:5000"
+      - "127.0.0.1:2750:5000"
     depends_on:
-      - mongo
+      mongo:
+        condition: service_healthy
     env_file:
       - .env
     environment:
-      - MONGO_URI=${MONGO_URI}
-      - MODEL_BACKEND=${MODEL_BACKEND}
-      - MODEL_API_URL=${MODEL_API_URL}
-      - MODEL_API_TOKEN=${MODEL_API_TOKEN}
-      - MODEL_API_FORMAT=${MODEL_API_FORMAT}
-      - MODEL_API_MODEL=${MODEL_API_MODEL}
-      - MODEL_TIMEOUT_SECONDS=${MODEL_TIMEOUT_SECONDS}
-      - ALLOW_CPU_MODEL=${ALLOW_CPU_MODEL}
-      - MOCK_MODEL=${MOCK_MODEL}
-      - FLOWCHART_API_URL=${FLOWCHART_API_URL}
-      - STORAGE_PATH=/app/storage
+      MONGO_URI: ${COMPOSE_MONGO_URI:-mongodb://mongo:27017/}
+      STORAGE_PATH: /app/storage
+      HF_HOME: /models
     volumes:
       - ./backend/storage:/app/storage
-    networks:
-      - intellico_net
-
+      - model_cache:/models
   mongo:
-    image: mongo:6.0
-    container_name: intellico_mongo
-    restart: unless-stopped
-    ports:
-      - "27017:27017"
+    image: mongo:8.0
     volumes:
-      - ./data/mongo:/data/db
-    environment:
-      - MONGO_INITDB_ROOT_USERNAME=${MONGO_INITDB_ROOT_USERNAME}
-      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_INITDB_ROOT_PASSWORD}
-    networks:
-      - intellico_net
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand({ ping: 1 }).ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
-networks:
-  intellico_net:
-    driver: bridge
+volumes:
+  mongo_data:
+  model_cache:

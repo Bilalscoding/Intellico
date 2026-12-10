@@ -6,15 +6,6 @@ import json
 import re
 from ..models.model_router import ModelRouter
 
-def _clear_cuda_cache():
-    """Clear CUDA cache only if torch is installed and CUDA is available."""
-    try:
-        import torch
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    except Exception:
-        pass
-
 class KeywordRelationshipExtractor:
     """Extract keywords/terminologies and their conceptual relationships from research papers"""
     
@@ -50,22 +41,19 @@ class KeywordRelationshipExtractor:
                         combined_text.append(sections[section])
                 if combined_text:
                     text_to_use = '\n\n'.join(combined_text)
-            
+
             # Limit text length to prevent OOM
             if len(text_to_use) > self.max_text_length:
                 text_to_use = text_to_use[:self.max_text_length] + "..."
-            
+
             # Extract keywords and relationships using model
             result = self.model_router.extract_keyword_relationships(text_to_use)
-            
+
             # Parse result
             keywords, relationships = self._parse_relationships(result)
-            
-            _clear_cuda_cache()
-            
+
             return keywords, relationships
         except Exception as e:
-            _clear_cuda_cache()
             raise e
     
     def _parse_relationships(self, model_output: str) -> Tuple[List[str], List[Tuple[str, str]]]:
@@ -82,10 +70,9 @@ class KeywordRelationshipExtractor:
         # Try to parse as JSON first
         try:
             # Extract JSON if wrapped in text
-            if "{" in model_output and "}" in model_output:
-                json_start = model_output.find("{")
-                json_end = model_output.rfind("}") + 1
-                data = json.loads(model_output[json_start:json_end])
+            json_match = re.search(r'\{[^{}]*"keywords"[^{}]*\}', model_output, re.DOTALL)
+            if json_match:
+                data = json.loads(json_match.group())
                 keywords = data.get('keywords', [])
                 rels = data.get('relationships', [])
                 for rel in rels:

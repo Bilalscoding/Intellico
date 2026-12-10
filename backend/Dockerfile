@@ -3,7 +3,7 @@ FROM python:3.11-slim
 # Install build deps if needed
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
-    git \
+    git graphviz \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -25,4 +25,4 @@ ENV FLASK_ENV=production
 EXPOSE 5000
 
 # Use gunicorn for production
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "app.main:app", "--workers", "4", "--threads", "4"]
+CMD ["gunicorn", "--bind", "0.0.0.0:5000", "app.main:app", "--workers", "1", "--threads", "4", "--timeout", "900"]

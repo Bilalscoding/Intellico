@@ -1,26 +1,38 @@
-from transformers import AutoTokenizer, AutoModelForCausalLM
-from peft import PeftModel
+"""Publish a locally trained adapter and tokenizer to an explicitly selected Hub repository."""
 
-# Paths and names
-local_model_path = "./models/adapters/qwen-1.5b"  # folder where your trained LoRA adapter is
-base_model_name = "Qwen/Qwen2.5-1.5B-Instruct"   # base model
-hub_repo_name = "matteeulhaq/Intellico_Qwen-1.5b"    # change to your HF username/repo name
+import argparse
+import os
+from pathlib import Path
 
-# 1️⃣ Load base model
-print("Loading base model...")
-base_model = AutoModelForCausalLM.from_pretrained(base_model_name)
 
-# 2️⃣ Load LoRA adapter
-print("Loading LoRA adapter...")
-adapter_model = PeftModel.from_pretrained(base_model, local_model_path)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo-id", default=os.getenv("HF_PUBLISH_REPO_ID"))
+    parser.add_argument(
+        "--adapter-dir", type=Path,
+        default=Path(__file__).resolve().parent / "models" / "adapters" / "qwen-1.5b",
+    )
+    args = parser.parse_args()
+    if not args.repo_id:
+        parser.error("Set --repo-id or HF_PUBLISH_REPO_ID.")
+    if not (args.adapter_dir / "adapter_config.json").is_file():
+        parser.error("The adapter directory must contain adapter_config.json.")
 
-# 3️⃣ Push adapter to HuggingFace Hub
-print(f"Pushing adapter to HuggingFace Hub: {hub_repo_name} ...")
-adapter_model.push_to_hub(hub_repo_name, use_auth_token=True)
+    from huggingface_hub import HfApi
 
-# 4️⃣ Push tokenizer too
-print("Pushing tokenizer...")
-tokenizer = AutoTokenizer.from_pretrained(local_model_path)
-tokenizer.push_to_hub(hub_repo_name, use_auth_token=True)
+    api = HfApi(token=os.getenv("HUGGINGFACE_TOKEN"))
+    api.create_repo(args.repo_id, private=True, exist_ok=True)
+    api.upload_folder(
+        repo_id=args.repo_id,
+        folder_path=args.adapter_dir,
+        allow_patterns=[
+            "adapter_config.json", "adapter_model.safetensors", "adapter_model.bin",
+            "tokenizer*", "special_tokens_map.json", "vocab.json", "merges.txt",
+            "added_tokens.json", "chat_template.jinja", "README.md",
+        ],
+        commit_message="Upload Intellico fine-tuned adapter and tokenizer",
+    )
 
-print("Done! Your model is now on HuggingFace Hub.")
+
+if __name__ == "__main__":
+    main()

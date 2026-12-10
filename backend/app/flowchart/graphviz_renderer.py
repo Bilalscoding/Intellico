@@ -33,7 +33,7 @@ class GraphvizRenderer:
             Graphviz Digraph object
         """
         dot = Digraph(comment='Concept Flowchart', format=self.format)
-        dot.attr(rankdir='TD')  # Top to bottom
+        dot.attr(rankdir='TB')  # Top to bottom
         dot.attr('node', shape='box', style='rounded')
         
         # Create node map
